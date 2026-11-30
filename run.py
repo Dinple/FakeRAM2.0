@@ -9,8 +9,7 @@ from utils.class_memory import Memory
 
 from utils.create_lib import create_lib
 from utils.create_lef import create_lef
-from utils.create_verilog import create_verilog
-#from utils.generate_verilog import generate_verilog_bb
+from utils.create_verilog import create_verilog, generate_verilog_bb
 
 ################################################################################
 # RUN GENERATOR
@@ -55,6 +54,8 @@ def main ( args : argparse.Namespace):
     create_lib(memory)
     create_lef(memory)
     create_verilog(memory)
+    if memory.has_write_mask:
+      generate_verilog_bb(memory)
 
 ### Entry point
 if __name__ == '__main__':

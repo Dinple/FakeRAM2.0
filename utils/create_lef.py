@@ -22,7 +22,8 @@ def create_lef( mem ):
     addr_width  = math.ceil(math.log2(mem.depth))
 
     # Process parameters
-    min_pin_width   = mem.process.pin_width_um
+    process = mem.process
+    min_pin_width   = process.pin_width_um
     min_pin_pitch   = mem.process.pin_pitch_um
     manufacturing_grid_um = mem.process.manufacturing_grid_um
     metal_prefix     = mem.process.metal_prefix
@@ -36,26 +37,35 @@ def create_lef( mem ):
     # Calculate the pin spacing (pitch)
     #########################################
     # rd_out (#bits) + wd_in (#bits) + addr_in (#addr_width) + we_in/ce_in/clk
-    number_of_pins = 2*bits + addr_width + 3
-    number_of_tracks_available = math.floor((h - 2*y_offset) / min_pin_pitch)
-    number_of_spare_tracks = number_of_tracks_available - number_of_pins
+    number_of_pins = (3 if mem.has_write_mask else 2) * bits + addr_width + 3
+    if process.pg_rails:
+        if any(length % manufacturing_grid_um for length in (w, h, min_pin_width)):
+            raise ValueError(f'{name}: size or pin width is off the manufacturing grid')
+        tracks_per_pin = math.floor((h - 2*y_offset - min_pin_width) / ((number_of_pins - 1) * min_pin_pitch))
+        if tracks_per_pin < 1 or w <= 2*x_offset:
+            raise ValueError(f'{name}: too small for signal pins or power rails')
+        pin_pitch = min_pin_pitch * tracks_per_pin
+        group_pitch = 0
+    else:
+        number_of_tracks_available = math.floor((h - 2*y_offset) / min_pin_pitch)
+        number_of_spare_tracks = number_of_tracks_available - number_of_pins
 
-    if number_of_spare_tracks < 0:
-        print("Error: not enough tracks (num pins: %d, available tracks: %d)." % (number_of_pins, number_of_tracks_available))
-        sys.exit(1)
+        if number_of_spare_tracks < 0:
+            print("Error: not enough tracks (num pins: %d, available tracks: %d)." % (number_of_pins, number_of_tracks_available))
+            sys.exit(1)
 
-    ## The next few lines of code till "pin_pitch = min.." spreads the pins in higher multiples of pin pitch if there are available tracks
-    track_count = 1
-    while number_of_spare_tracks > 0:
-        track_count += 1
-        number_of_spare_tracks = number_of_tracks_available - number_of_pins*track_count
-    track_count -= 1
+        ## The next few lines of code till "pin_pitch = min.." spreads the pins in higher multiples of pin pitch if there are available tracks
+        track_count = 1
+        while number_of_spare_tracks > 0:
+            track_count += 1
+            number_of_spare_tracks = number_of_tracks_available - number_of_pins*track_count
+        track_count -= 1
 
-    pin_pitch = min_pin_pitch * track_count
-    # Divide by the remaining 'spare' tracks into the inter-group spaces
-    #  [4 groups -> 3 spaces]
-    extra = math.floor((number_of_tracks_available - number_of_pins*track_count) / 3)
-    group_pitch = extra*mem.process.pin_pitch_um
+        pin_pitch = min_pin_pitch * track_count
+        # Divide by the remaining 'spare' tracks into the inter-group spaces
+        #  [4 groups -> 3 spaces]
+        extra = math.floor((number_of_tracks_available - number_of_pins*track_count) / 3)
+        group_pitch = extra*mem.process.pin_pitch_um
     #########################################
     # LEF HEADER
     #########################################
@@ -74,20 +84,26 @@ def create_lef( mem ):
     fid.write(f'  PROPERTY banks {banks} ;\n')
     fid.write('  FOREIGN %s 0 0 ;\n' % (name))
     fid.write('  SYMMETRY X Y R90 ;\n')
-    fid.write('  SIZE %.3f BY %.3f ;\n' % (w,h))
+    precision = max(3, -manufacturing_grid_um.normalize().as_tuple().exponent)
+    fid.write(f'  SIZE {w:.{precision}f} BY {h:.{precision}f} ;\n')
     fid.write('  CLASS BLOCK ;\n')
 
     ########################################
     # LEF SIGNAL PINS
     ########################################
 
-    y_step = y_offset - (y_offset % manufacturing_grid_um) + (mem.process.pin_width_um/2.0)
+    y_step = y_offset - (y_offset % manufacturing_grid_um) + (min_pin_width/2)
     for i in range(int(bits)) :
         y_step = lef_add_pin( fid, mem, 'rd_out[%d]'%i, False, y_step, pin_pitch )
 
     y_step += group_pitch
     for i in range(int(bits)) :
         y_step = lef_add_pin( fid, mem, 'wd_in[%d]'%i, True, y_step, pin_pitch )
+
+    if mem.has_write_mask:
+        y_step += group_pitch
+        for i in range(bits):
+            y_step = lef_add_pin(fid, mem, f'w_mask_in[{i}]', True, y_step, pin_pitch)
 
     y_step += group_pitch
     for i in range(int(addr_width)) :
@@ -102,49 +118,37 @@ def create_lef( mem ):
     # Create VDD/VSS Strapes
     ########################################
 
-    supply_pin_width = min_pin_width*4
-    supply_pin_half_width = supply_pin_width/2
-    supply_pin_pitch = min_pin_pitch*8
-    #supply_pin_layer = '%s' % metal_layer
-
-    ## Create supply pins  : HOW'RE we ensuring that supply pins don't overlap with the signal pins ? Is it by giving x_offset as the base x coordinate ?
-    y_step = y_offset
-    fid.write('  PIN VSS\n')
-    fid.write('    DIRECTION INOUT ;\n')
-    fid.write('    USE GROUND ;\n')
-    fid.write('    PORT\n')
-    fid.write('      LAYER %s ;\n' % metal_layer)
-    while y_step <= h - y_offset:
-        fid.write('      RECT %.3f %.3f %.3f %.3f ;\n' % (x_offset, y_step-supply_pin_half_width, w-x_offset, y_step+supply_pin_half_width))
-        y_step += supply_pin_pitch*2 # this *2 is important because we want alternate VDD and VSS pins
-    fid.write('    END\n')
-    fid.write('  END VSS\n')
-
-    y_step = y_offset + supply_pin_pitch
-    fid.write('  PIN VDD\n')
-    fid.write('    DIRECTION INOUT ;\n')
-    fid.write('    USE POWER ;\n')
-    fid.write('    PORT\n')
-    fid.write('      LAYER %s ;\n' % metal_layer)
-    while y_step <= h - y_offset:
-        fid.write('      RECT %.3f %.3f %.3f %.3f ;\n' % (x_offset, y_step-supply_pin_half_width, w-x_offset, y_step+supply_pin_half_width))
-        y_step += supply_pin_pitch*2
-    fid.write('    END\n')
-    fid.write('  END VDD\n')
-
-    ########################################
-    # Create obstructions
-    ########################################
+    if process.pg_rails:
+        supply_layer, supply_width, supply_pitch = process.pg_rails
+        power_start, ground_start = supply_pitch, 2 * supply_pitch
+        rail_limit = h - supply_width / 2
+        if ground_start > rail_limit:
+            raise ValueError(f'{name}: too short to fit both buried supplies')
+    else:
+        supply_layer, supply_width, supply_pitch = metal_layer, 4 * min_pin_width, 8 * min_pin_pitch
+        ground_start, power_start = y_offset, y_offset + supply_pitch
+        rail_limit = h - y_offset
+    half_supply = supply_width / 2
+    for pin, use, y in (('VSS', 'GROUND', ground_start), ('VDD', 'POWER', power_start)):
+        fid.write(f'  PIN {pin}\n    DIRECTION INOUT ;\n    USE {use} ;\n    PORT\n')
+        fid.write(f'      LAYER {supply_layer} ;\n')
+        while y <= rail_limit:
+            rect = (x_offset, y - half_supply, w - x_offset, y + half_supply)
+            fid.write('      RECT ' + ' '.join(f'{value:.{precision}f}' for value in rect) + ' ;\n')
+            y += 2 * supply_pitch
+        fid.write(f'    END\n  END {pin}\n')
 
     fid.write('  OBS\n')
-
-    # full rect
-    pin_layer_number = metal_layer.replace(metal_prefix, "", 1)
-    print("Pin layer number is", pin_layer_number)
-    for x in range(int(pin_layer_number)) :
-      dummy = x + 1
-      fid.write('    LAYER %s%d ;\n' % (metal_prefix,dummy))
-      fid.write('    RECT 0 0 %.3f %.3f ;\n' % (w,h))
+    layers = process.obstruction_layers
+    if layers is None:
+        pin_layer_number = int(metal_layer.replace(metal_prefix, "", 1))
+        layers = [f'{metal_prefix}{i}' for i in range(1, pin_layer_number + 1)]
+    for layer in layers:
+        if process.pg_rails and layer == supply_layer:
+            raise ValueError('The buried rail layer cannot be an obstruction layer')
+        x = f'{x_offset:.{precision}f}' if process.pg_rails and layer == metal_layer else '0'
+        fid.write(f'    LAYER {layer} ;\n')
+        fid.write(f'    RECT {x} 0 {w:.{precision}f} {h:.{precision}f} ;\n')
 
     fid.write('  END\n')
     fid.write('END %s\n' % name)
@@ -159,15 +163,17 @@ def lef_add_pin( fid, mem, pin_name, is_input, y, pitch ):
 
   layer = mem.process.metal_layer
   pw  = mem.process.pin_width_um
-  hpw = (mem.process.pin_width_um/2.0) ;# half pin width
+  hpw = pw / 2
+  precision = max(3, -mem.process.manufacturing_grid_um.normalize().as_tuple().exponent)
 
   fid.write('  PIN %s\n' % pin_name)
   fid.write('    DIRECTION %s ;\n' % ('INPUT' if is_input else 'OUTPUT'))
   fid.write('    USE SIGNAL ;\n')
-  fid.write('    SHAPE ABUTMENT ;\n')
+  if not mem.process.pg_rails:
+    fid.write('    SHAPE ABUTMENT ;\n')
   fid.write('    PORT\n')
   fid.write('      LAYER %s ;\n' % layer)
-  fid.write('      RECT %.3f %.3f %.3f %.3f ;\n' % (0, y-hpw, pw, y+hpw))
+  fid.write(f'      RECT {0:.{precision}f} {y-hpw:.{precision}f} {pw:.{precision}f} {y+hpw:.{precision}f} ;\n')
   fid.write('    END\n')
   fid.write('  END %s\n' % pin_name)
   

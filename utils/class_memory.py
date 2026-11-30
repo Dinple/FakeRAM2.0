@@ -25,6 +25,7 @@ class Memory:
     self.num_banks      = int(sram_data['banks'])
     self.cache_type     = str(sram_data['type']) if 'type' in sram_data else 'cache'
     self.rw_ports       = 1
+    self.has_write_mask = process.interface == 'ariane133'
     self.width_in_bytes = math.ceil(self.width_in_bits / 8.0)
     self.total_size     = self.width_in_bytes * self.depth
     if output_dir: # Output dir was set by command line option
@@ -44,8 +45,10 @@ class Memory:
     self.tech_node_um = self.tech_node_nm / 1000.0
 
     # Adjust to snap
-    self.width_um = (math.ceil((self.width_um*1000.0)/self.process.snap_width_nm)*self.process.snap_width_nm)/1000.0
-    self.height_um = (math.ceil((self.height_um*1000.0)/self.process.snap_height_nm)*self.process.snap_height_nm)/1000.0
+    self.width_um = math.ceil(self.width_um * 1000 / process.snap_width_nm) * process.snap_width_nm / 1000
+    self.height_um = math.ceil(self.height_um * 1000 / process.snap_height_nm) * process.snap_height_nm / 1000
+    if process.bitcell_width_nm is not None or process.bitcell_height_nm is not None:
+      self.area_um2 = self.width_um * self.height_um
     print("Total Bitcell Height is", self.height_um) 
     print("Total Bitcell Width is", self.width_um) 
     
